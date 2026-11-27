@@ -541,16 +541,13 @@ class tautauSkimmer(SkimmerABC):
             nano_version=self._nano_version,
         )
 
-        if JEC_loader.met_factory is not None:
-            if self._nano_version == "v15":
-                met = JEC_loader.met_factory.build(events.PFMET, jets, {}) if isData else events.PFMET
-            else:
-                met = JEC_loader.met_factory.build(events.MET, jets, {}) if isData else events.MET
+        # MET: PuppiMET for v15, matching bbtautauSkimmer
+        if self._nano_version == "v15":
+            met = events.PuppiMET
+        elif JEC_loader.met_factory is not None:
+            met = JEC_loader.met_factory.build(events.MET, jets, {}) if isData else events.MET
         else:
-            if self._nano_version == "v15":
-                met = events.PFMET
-            else:
-                met = events.MET
+            met = events.MET
 
         print("ak4 JECs", f"{time.time() - start:.2f}")
 

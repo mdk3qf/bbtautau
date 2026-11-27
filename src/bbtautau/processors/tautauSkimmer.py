@@ -18,7 +18,7 @@ from boostedhh import hh_vars
 from boostedhh.processors import SkimmerABC, utils
 from boostedhh.processors.corrections import (
     JECs,
-    add_pileup_weight,
+    add_pileup_weight_update,
     add_ps_weight,
     get_electron_scale_smearing,
     get_jetveto_event,
@@ -979,7 +979,12 @@ class tautauSkimmer(SkimmerABC):
         weights = Weights(len(events), storeIndividual=True)
         weights.add("genweight", gen_weights)
 
-        add_pileup_weight(weights, year, events.Pileup.nPU.to_numpy(), dataset)
+        pileup_input = (
+            events.Pileup.nPU.to_numpy()
+            if "Pu60" in dataset or "Pu70" in dataset
+            else events.Pileup.nTrueInt.to_numpy()
+        )
+        add_pileup_weight_update(weights, year, pileup_input, dataset)
         add_ps_weight(weights, events.PSWeight)
 
         logger.debug("weights", extra=weights._weights.keys())

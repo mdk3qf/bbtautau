@@ -20,9 +20,12 @@ from boostedhh.processors.corrections import (
     JECs,
     add_pileup_weight,
     add_ps_weight,
+    get_electron_scale_smearing,
     get_jetveto_event,
+    get_muon_scale_smearing,
     get_pdf_weights,
     get_scale_weights,
+    get_tau_tes,
 )
 from boostedhh.processors.utils import (
     P4,
@@ -507,11 +510,15 @@ class tautauSkimmer(SkimmerABC):
 
         # Leptons
         num_leptons = 2
-        veto_electrons, veto_etrigvars = objects.loose_electrons(events, events.Electron, year)
-        veto_muons, veto_mtrigvars = objects.loose_muons(events, events.Muon, year)
-        electrons, etrigvars = objects.good_electrons(events, events.Electron, year)
-        muons, mtrigvars = objects.good_muons(events, events.Muon, year)
-        taus, ttrigvars = objects.good_taus(events, events.Tau, year)
+        # Select on scale/smearing/TES-corrected leptons
+        electrons_corr, _ = get_electron_scale_smearing(events, events.Electron, year, isData)
+        muons_corr, _ = get_muon_scale_smearing(events, events.Muon, year, isData)
+        taus_corr, _ = get_tau_tes(events.Tau, year, isData=isData)
+        veto_electrons, veto_etrigvars = objects.loose_electrons(events, electrons_corr, year)
+        veto_muons, veto_mtrigvars = objects.loose_muons(events, muons_corr, year)
+        electrons, etrigvars = objects.good_electrons(events, electrons_corr, year)
+        muons, mtrigvars = objects.good_muons(events, muons_corr, year)
+        taus, ttrigvars = objects.good_taus(events, taus_corr, year)
         boostedtaus = objects.good_boostedtaus(events, events.boostedTau)
         
         # SubJets
@@ -534,7 +541,7 @@ class tautauSkimmer(SkimmerABC):
             events.Jet,
             year,
             isData,
-            jecs=utils.jecs,
+            jecs=None,
             fatjets=False,
             applyData=True,
             dataset=dataset,
@@ -563,7 +570,7 @@ class tautauSkimmer(SkimmerABC):
             fatjets,
             year,
             isData,
-            jecs=utils.jecs,
+            jecs=None,
             fatjets=True,
             applyData=True,
             dataset=dataset,

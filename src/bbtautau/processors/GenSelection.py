@@ -40,6 +40,31 @@ def _iterate_children(children, parent_pdgId):
 def _sum_taus(taut):
     return ak.sum(taut, axis=1)
 
+
+def _has_tau_mother(genleps):
+    """True if the first ancestor is a tau"""
+    # distinctParent skips same pdgId copies
+    return ak.fill_none(np.abs(genleps.distinctParent.pdgId) == PDGID.tau, False)
+
+
+def gen_match_leptons(events, leptons, name: str, pdgid: int, num_leptons: int, dr_max: float = 0.8):
+    """Matches reco leptons to the closest same-flavour gen lepton and checks for a tau mother"""
+    # not GEN_FLAGS: fromHardProcess removes tau decay products
+    genleps = events.GenPart[
+        (np.abs(events.GenPart.pdgId) == pdgid) & (events.GenPart.status == 1)
+    ]
+    matched, dr = leptons.nearest(genleps, return_metric=True)
+    is_matched = ak.fill_none(dr < dr_max, False)
+    from_tau = is_matched & ak.fill_none(_has_tau_mother(matched), False)
+
+    return {
+        f"GenMatch{name}dR": pad_val(dr, num_leptons, axis=1),
+        f"GenMatch{name}Pt": pad_val(matched.pt, num_leptons, axis=1),
+        f"GenMatch{name}Matched": pad_val(is_matched, num_leptons, False, axis=1).astype(int),
+        f"GenMatch{name}FromTau": pad_val(from_tau, num_leptons, False, axis=1).astype(int),
+    }
+
+
 def gen_selection_Zll(
     events: NanoEventsArray,
     fatjets: FatJetArray,  # noqa: ARG001

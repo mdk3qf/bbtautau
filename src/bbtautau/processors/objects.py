@@ -242,7 +242,7 @@ def good_electrons(events, leptons: ElectronArray, year: str):
 
     # baseline kinematic selection
     lsel = (
-        (leptons.cutBased_HEEP | leptons.cutBased >= 4)
+        (leptons.cutBased_HEEP | (leptons.cutBased >= 4))
         & (leptons.pt > 24)
         & (abs(leptons.eta) < 2.5)
         & (abs(leptons.dz) < 0.2)

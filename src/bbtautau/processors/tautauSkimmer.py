@@ -30,6 +30,7 @@ from boostedhh.processors.corrections import (
 from boostedhh.processors.utils import (
     P4,
     PAD_VAL,
+    PDGID,
     add_selection,
     pad_val,
 )
@@ -479,6 +480,9 @@ class tautauSkimmer(SkimmerABC):
                 for lname in ("Electron", "Muon")
                 for key in self.skim_vars["Lepton"].values()
             ]
+            # tagger scores for this channel
+            tautau = "tauhtaue" if self._channel == "ehad" else "tauhtaum"
+            self.save_vars += [f"ak8FatJetParTX{tautau}vs{bkg}" for bkg in ("QCD", "QCDTop")]
             # dR between each AK8 jet and the closest selected-flavour lepton
             self.save_vars.append("ak8FatJetLepdR")
             # CA masses / flags for this channel, e.g. CAmass_et, CAone_elec_in_fatjet
@@ -698,6 +702,14 @@ class tautauSkimmer(SkimmerABC):
         elif self._channel == "mhad":
             chan_leptons, other_leptons = muons, electrons
             chan_veto, other_veto = veto_muons, veto_electrons
+
+        # gen matching of the selected flavour leptons to the reco leptons, for all MC
+        if self._channel in ("ehad", "mhad") and not isData:
+            lep, pdgid = ("Electron", PDGID.e) if self._channel == "ehad" else ("Muon", PDGID.mu)
+            genVars = {
+                **genVars,
+                **GenSelection.gen_match_leptons(events, chan_leptons, lep, pdgid, num_leptons),
+            }
 
         #Subjets
         subjetVars = {

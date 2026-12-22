@@ -49,7 +49,6 @@
           "Zto2Q-2Jets_PTQQ-600_2J",
           ],
       "files_per_job": 20,
-      "batch_size": 10,
       "chunksize": 10000,
        },
     #"Hbb": { "files_per_job": 40 },

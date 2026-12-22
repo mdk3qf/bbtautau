@@ -471,6 +471,7 @@ class tautauSkimmer(SkimmerABC):
 
         # per-instance copies so the class-level lists stay untouched
         self.save_vars = list(self.save_vars)
+        self.save_vars += [f"ak8FatJetPt_{s}_{d}" for s in ("JES", "JER") for d in ("up", "down")]
         self.save_prefixes = tuple(self.save_prefixes)
         if self._channel in ("ehad", "mhad"):
             lep = "Electron" if self._channel == "ehad" else "Muon"
@@ -485,6 +486,7 @@ class tautauSkimmer(SkimmerABC):
             self.save_vars += [f"ak8FatJetParTX{tautau}vs{bkg}" for bkg in ("QCD", "QCDTop")]
             # dR between each AK8 jet and the closest selected-flavour lepton
             self.save_vars.append("ak8FatJetLepdR")
+            self.save_vars += [f"{lep}Pt_{s}_{d}" for s in ("Scale", "Res") for d in ("up", "down")]
             # CA masses / flags for this channel, e.g. CAmass_et, CAone_elec_in_fatjet
             self.save_vars += [
                 f"ak8FatJetCA{var}"
@@ -551,7 +553,12 @@ class tautauSkimmer(SkimmerABC):
         # Leptons
         num_leptons = 2
         # Select on scale/smearing/TES-corrected leptons
-        electrons_corr, _ = get_electron_scale_smearing(events, events.Electron, year, isData)
+        electrons_corr, ele_shifts = get_electron_scale_smearing(events, events.Electron, year, isData)
+        # keep electron pt variations as fields so they follow the object selection
+        if ele_shifts is not None:
+            for shift, vals in ele_shifts["pt"].items():
+                if shift:
+                    electrons_corr[f"pt_{shift.replace('Electron', '')}"] = vals
         muons_corr = correct_muons(events.Muon, events, year, isData)
         muons_corr["pt_raw"] = muons_corr.pt
         muons_corr["pt"] = muons_corr.ptcorr
@@ -612,12 +619,17 @@ class tautauSkimmer(SkimmerABC):
             fatjets,
             year,
             isData,
-            jecs=None,
+            jecs=utils.jecs,
             fatjets=True,
             applyData=True,
             dataset=dataset,
             nano_version=self._nano_version,
         )
+        # keep JES/JER pt variations as fields so they follow the jet selection
+        if jec_shifted_fatjetvars is not None:
+            for shift, vals in jec_shifted_fatjetvars["pt"].items():
+                if shift:
+                    fatjets[f"pt_{shift}"] = vals
         print("ak8 JECs", f"{time.time() - start:.2f}")
 
         fatjets = objects.good_ak8jets(
@@ -764,6 +776,20 @@ class tautauSkimmer(SkimmerABC):
             ak8FatJetVars["ak8FatJetLepdR"] = pad_val(
                 objects.fatjet_lepton_dr(fatjets, chan_leptons), num_ak8_jets, axis=1
             )
+        # JES/JER pt variations of the saved AK8 jets (MC only)
+        for shift in ("JES_up", "JES_down", "JER_up", "JER_down"):
+            if f"pt_{shift}" in fatjets.fields:
+                ak8FatJetVars[f"ak8FatJetPt_{shift}"] = pad_val(fatjets[f"pt_{shift}"], num_ak8_jets, axis=1)
+
+        # pt scale/resolution variations of the channel lepton (MC only)
+        if self._channel in ("ehad", "mhad") and not isData:
+            if self._channel == "ehad":
+                lep_shifts = {"Scale_up": "pt_Scale_up", "Scale_down": "pt_Scale_down", "Res_up": "pt_Smear_up", "Res_down": "pt_Smear_down"}
+            else:
+                lep_shifts = {"Scale_up": "ptscalecorr_up", "Scale_down": "ptscalecorr_down", "Res_up": "ptcorr_resol_up", "Res_down": "ptcorr_resol_down"}
+            for shift, field in lep_shifts.items():
+                if field in chan_leptons.fields:
+                    leptonVars[f"{lep}Pt_{shift}"] = pad_val(chan_leptons[field], num_leptons, axis=1)
         print("Jet vars", f"{time.time() - start:.2f}")
 
         # # JEC and JMSR

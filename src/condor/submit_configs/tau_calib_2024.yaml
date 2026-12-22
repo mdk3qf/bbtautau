@@ -58,8 +58,8 @@
        },
     #"Hbb": { "files_per_job": 40 },
     "JetMET": { "files_per_job": 20, "chunksize": 10000 },
-    #"EGamma": { "files_per_job": 20 },
-    #"Muon": { "files_per_job": 20 },
+    "EGamma": { "files_per_job": 5, "chunksize": 10000, "channels": ["ehad"] },
+    "Muon": { "files_per_job": 10, "chunksize": 10000, "channels": ["mhad"] },
     "Tau":
       {
       "subsamples":
@@ -85,5 +85,6 @@
           "Tau_2024I_v2": 5,
           },
       "chunksize": 10000,
+      "channels": ["hadhad"],
        },
 }

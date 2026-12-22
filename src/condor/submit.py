@@ -82,6 +82,9 @@ if __name__ == "__main__":
 
             args.year = year
             for sample, sdict in tdict.items():
+                # skip blocks meant for other channels (e.g. lepton data)
+                if args.channel not in sdict.get("channels", [args.channel]):
+                    continue
                 args.samples = [sample]
                 subsamples = sdict.get("subsamples", [])
                 args.maxchunks = sdict.get("maxchunks", 0)

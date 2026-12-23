@@ -9,15 +9,15 @@
           ],
       "files_per_job":
         {
-          "TTto2L2Nu": 20,
-          "TTto4Q": 20,
-          "TTtoLNu2Q": 5,
+          "TTto2L2Nu": 8,
+          "TTto4Q": 8,
+          "TTtoLNu2Q": 2,
           },
       "chunksize": 10000,
        },
-    "QCD": { "files_per_job": 20, "batch_size": 5, "chunksize": 10000 },
-    "diboson": { "files_per_job": 20, "chunksize": 10000 },
-    "HTauTau": { "files_per_job": 20, "chunksize": 10000 },
+    "QCD": { "files_per_job": 8, "batch_size": 5, "chunksize": 10000 },
+    "diboson": { "files_per_job": 8, "chunksize": 10000 },
+    "HTauTau": { "files_per_job": 8, "chunksize": 10000 },
   "VJets":
       {
       "subsamples":
@@ -48,7 +48,7 @@
           "Zto2Q-2Jets_PTQQ-600_1J",
           "Zto2Q-2Jets_PTQQ-600_2J",
           ],
-      "files_per_job": 20,
+      "files_per_job": 8,
       "chunksize": 10000,
        },
     #"Hbb": { "files_per_job": 40 },

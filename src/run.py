@@ -20,6 +20,7 @@ from bbtautau import bbtautau_utils
 def get_processor(
     processor: str,
     save_systematics: bool | None = None,
+    save_kinematic_systematics: bool | None = None,
     region: str | None = None,
     nano_version: str | None = None,
     fatjet_pt_cut: float | None = None,
@@ -34,6 +35,7 @@ def get_processor(
         return tautauSkimmer(
             xsecs=xsecs,
             save_systematics=save_systematics,
+            save_kinematic_systematics=save_kinematic_systematics,
             region=region,
             nano_version=nano_version,
             fatjet_pt_cut=fatjet_pt_cut,
@@ -47,6 +49,7 @@ def main(args):
     p = get_processor(
         args.processor,
         args.save_systematics,
+        args.save_kinematic_systematics,
         args.region,
         args.nano_version,
         args.fatjet_pt_cut,

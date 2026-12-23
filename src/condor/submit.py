@@ -52,6 +52,11 @@ def main(args):
         if args.fatjet_bb_preselection
         else " --no-fatjet-bb-preselection"
     )
+    processor_args += (
+        " --save-kinematic-systematics"
+        if args.save_kinematic_systematics
+        else " --no-save-kinematic-systematics"
+    )
     submit_utils.submit(args, proxy, t2_prefixes, outdir, local_dir, fileset, processor_args)
 
 

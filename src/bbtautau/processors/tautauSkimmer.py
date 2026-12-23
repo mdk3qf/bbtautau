@@ -20,12 +20,18 @@ from boostedhh.processors.corrections import (
     JECs,
     add_pileup_weight_update,
     add_ps_weight,
+    get_electron_id_sfs,
+    get_electron_reco_sfs,
     get_electron_scale_smearing,
+    get_electron_trigger_sfs,
     get_jetveto_event,
-    get_muon_scale_smearing,
+    get_muon_id_sfs,
+    get_muon_trigger_sfs,
     get_pdf_weights,
     get_scale_weights,
     get_tau_tes,
+    get_tau_trigger_sf,
+    get_tau_vsjet_sf,
 )
 from boostedhh.processors.utils import (
     P4,
@@ -63,6 +69,64 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 package_path = str(pathlib.Path(__file__).parent.parent.resolve())
+
+# muon trigger SF saved (as in bbtautauSkimmer)
+MUON_TRIGGER_SF = "NUM_IsoMu24_DEN_CutBasedIdTight_and_PFIsoTight"
+
+
+def build_object_variations(corrected_objects, shifted_vars, selection_func, nominal_selected):
+    """{"": nominal_selected, shift: selection re-run on the shifted objects} (from bbtautauSkimmer)"""
+    variations = {"": nominal_selected}
+    if not shifted_vars:
+        return variations
+
+    shifts = {shift for field_vars in shifted_vars.values() for shift in field_vars if shift != ""}
+    for shift in sorted(shifts):
+        shifted_objects = corrected_objects
+        # one nuisance may shift several fields together, e.g. tau pt and mass
+        for field, field_vars in shifted_vars.items():
+            if shift in field_vars:
+                shifted_objects = ak.with_field(shifted_objects, field_vars[shift], field)
+        variations[shift] = selection_func(shifted_objects)
+    return variations
+
+
+def _met_from_pt_phi(met, pt, phi):
+    """MET record with only pt/phi replaced"""
+    return ak.with_field(ak.with_field(met, pt, "pt"), phi, "phi")
+
+
+def build_met_recoil_variations(met, nominal_objects, shifted_vars):
+    """Propagates object pt shifts to MET: MET_shift = MET - (pT_shift - pT_nom) in x/y"""
+    variations = {}
+    if not shifted_vars or "pt" not in shifted_vars:
+        return variations
+
+    nom_px = nominal_objects.pt * np.cos(nominal_objects.phi)
+    nom_py = nominal_objects.pt * np.sin(nominal_objects.phi)
+    met_px = met.pt * np.cos(met.phi)
+    met_py = met.pt * np.sin(met.phi)
+
+    for shift, shifted_pt in shifted_vars["pt"].items():
+        if shift == "":
+            continue
+        shifted_phi = shifted_vars.get("phi", {}).get(shift, nominal_objects.phi)
+        new_px = met_px - ak.sum(shifted_pt * np.cos(shifted_phi) - nom_px, axis=1)
+        new_py = met_py - ak.sum(shifted_pt * np.sin(shifted_phi) - nom_py, axis=1)
+        variations[shift] = _met_from_pt_phi(
+            met, np.sqrt(new_px**2 + new_py**2), np.arctan2(new_py, new_px)
+        )
+    return variations
+
+
+def _sf_vars(obj_name, evt_name, sfs, num, variations, suffix=""):
+    """Per-object SF (and event product if evt_name) branches for the given variations"""
+    out = {}
+    for var, label in variations:
+        out[f"{obj_name}{label}{suffix}"] = pad_val(sfs[var], num, 1.0, axis=1)
+        if evt_name:
+            out[f"{evt_name}{label}{suffix}"] = ak.to_numpy(ak.prod(sfs[var], axis=1))
+    return out
 
 
 class tautauSkimmer(SkimmerABC):
@@ -217,6 +281,7 @@ class tautauSkimmer(SkimmerABC):
         self,
         xsecs: dict = None,
         save_systematics: bool = False,
+        save_kinematic_systematics: bool = False,
         region: str = "signal",
         nano_version: str = "v12_private",
         fatjet_pt_cut: float = None,
@@ -236,6 +301,8 @@ class tautauSkimmer(SkimmerABC):
         self.HLTs = {"signal": HLTs.hlt_list(hlt_prefix=False)}
         self.HLTs = self.HLTs[region]
         self._systematics = save_systematics
+        # object-level shifts (e/mu/tau scale, JES/JER, MET), independent of _systematics
+        self._kinematic_systematics = save_kinematic_systematics
         self._nano_version = nano_version
         self._region = region
         self._accumulator = processor.dict_accumulator({})
@@ -472,6 +539,8 @@ class tautauSkimmer(SkimmerABC):
         # per-instance copies so the class-level lists stay untouched
         self.save_vars = list(self.save_vars)
         self.save_prefixes = tuple(self.save_prefixes)
+        # tau ID / trigger SFs, for all channels
+        self.save_prefixes += ("TauVSjetSF", "TauTrigDiTauSF")
         if self._channel in ("ehad", "mhad"):
             lep = "Electron" if self._channel == "ehad" else "Muon"
             tag, word = ("et", "elec") if self._channel == "ehad" else ("mt", "muon")
@@ -493,13 +562,18 @@ class tautauSkimmer(SkimmerABC):
             ]
             # lepton trigger-matching flags (e.g. ElectronTrigMatchEGamma)
             self.save_prefixes += (f"{lep}TrigMatch",)
+            # lepton ID / reco / trigger SFs
+            if self._channel == "ehad":
+                self.save_prefixes += ("ElectronRecoSF", "ElectronRecoEventSF", "ElectronWP90NoIso", "ElectronTrigEle30SF")
+            else:
+                self.save_prefixes += ("MuonTightID", "MuonTrig_")
 
         # update fatjet pT cut
         if fatjet_pt_cut is not None:
             self.fatjet_selection["pt"] = fatjet_pt_cut
 
         logger.info(
-            f"Running skimmer with:\nchannel {self._channel}\nsystematics {self._systematics}\nregion {self._region}\nfatjet pt cut {self.fatjet_selection['pt']}"
+            f"Running skimmer with:\nchannel {self._channel}\nsystematics {self._systematics}\nkinematic systematics {self._kinematic_systematics}\nregion {self._region}\nfatjet pt cut {self.fatjet_selection['pt']}"
         )
 
     
@@ -550,17 +624,81 @@ class tautauSkimmer(SkimmerABC):
 
         # Leptons
         num_leptons = 2
-        # Select on scale/smearing/TES-corrected leptons
-        electrons_corr, _ = get_electron_scale_smearing(events, events.Electron, year, isData)
+        kin_syst = self._kinematic_systematics and not isData
+        # Select on scale/smearing/TES-corrected leptons; rawIdx maps back to NanoAOD for SFs
+        electrons_corr, electron_shifted_vars = get_electron_scale_smearing(
+            events, events.Electron, year, isData
+        )
+        electrons_corr = ak.with_field(
+            electrons_corr, ak.local_index(events.Electron.pt, axis=1), "rawIdx"
+        )
         muons_corr = correct_muons(events.Muon, events, year, isData)
         muons_corr["pt_raw"] = muons_corr.pt
         muons_corr["pt"] = muons_corr.ptcorr
-        taus_corr, _ = get_tau_tes(events.Tau, year, isData=isData)
+        muons_corr = ak.with_field(muons_corr, ak.local_index(events.Muon.pt, axis=1), "rawIdx")
+        # muon scale / resolution shifts from correct_muons, in the boostedhh naming
+        muon_shifted_vars = None
+        if not isData:
+            muon_shifted_vars = {
+                "pt": {
+                    "": muons_corr.pt,
+                    "MuonScale_up": muons_corr.ptscalecorr_up,
+                    "MuonScale_down": muons_corr.ptscalecorr_down,
+                    "MuonReso_up": muons_corr.ptcorr_resol_up,
+                    "MuonReso_down": muons_corr.ptcorr_resol_down,
+                }
+            }
+        taus_corr, tes_shifted_vars = get_tau_tes(events.Tau, year, isData=isData)
+        taus_corr = ak.with_field(taus_corr, ak.local_index(events.Tau.pt, axis=1), "rawIdx")
         veto_electrons, veto_etrigvars = objects.loose_electrons(events, electrons_corr, year)
         veto_muons, veto_mtrigvars = objects.loose_muons(events, muons_corr, year)
         electrons, etrigvars = objects.good_electrons(events, electrons_corr, year)
         muons, mtrigvars = objects.good_muons(events, muons_corr, year)
         taus, ttrigvars = objects.good_taus(events, taus_corr, year)
+
+        # good-object selection re-run for each shift
+        electrons_syst, muons_syst, taus_syst = {"": electrons}, {"": muons}, {"": taus}
+        if kin_syst:
+            electrons_syst = build_object_variations(
+                electrons_corr, electron_shifted_vars,
+                lambda x: objects.good_electrons(events, x, year)[0], electrons,
+            )
+            muons_syst = build_object_variations(
+                muons_corr, muon_shifted_vars,
+                lambda x: objects.good_muons(events, x, year)[0], muons,
+            )
+            taus_syst = build_object_variations(
+                taus_corr, tes_shifted_vars,
+                lambda x: objects.good_taus(events, x, year)[0], taus,
+            )
+
+        # ID / reco / trigger SFs on the raw objects; shifted selections get the nominal SF
+        sfVars = {}
+        if not isData:
+            # (per-object name, event-product name, function, shifted collections, raw NanoAOD)
+            sf_specs = [
+                ("TauVSjetSF", "TauVSjetSFEvent", lambda t: get_tau_vsjet_sf(t, year), taus_syst, events.Tau),
+                ("TauTrigDiTauSF", None, lambda t: get_tau_trigger_sf(t, year, "ditau"), taus_syst, events.Tau),
+            ]
+            if self._channel == "ehad":
+                sf_specs += [
+                    ("ElectronRecoSF", "ElectronRecoEventSF", lambda e: get_electron_reco_sfs(e, year), electrons_syst, events.Electron),
+                    ("ElectronWP90NoIsoSF", "ElectronWP90NoIsoEventSF", lambda e: get_electron_id_sfs(e, year), electrons_syst, events.Electron),
+                    ("ElectronTrigEle30SF", None, lambda e: get_electron_trigger_sfs(e, year), electrons_syst, events.Electron),
+                ]
+            elif self._channel == "mhad":
+                sf_specs += [
+                    ("MuonTightIDSF", "MuonTightIDEventSF", lambda m: get_muon_id_sfs(m, year), muons_syst, events.Muon),
+                    (f"MuonTrig_{MUON_TRIGGER_SF}", None, lambda m: get_muon_trigger_sfs(m, year)[MUON_TRIGGER_SF], muons_syst, events.Muon),
+                ]
+            nom_var = [("nom", "")]
+            updown = [("up", "Up"), ("down", "Down")]
+            for obj_name, evt_name, func, coll_syst, raw in sf_specs:
+                sfs = func(raw[coll_syst[""].rawIdx])
+                sfVars.update(_sf_vars(obj_name, evt_name, sfs, num_leptons, nom_var + (updown if self._systematics else [])))
+                for shift, shifted in coll_syst.items():
+                    if shift != "":
+                        sfVars.update(_sf_vars(obj_name, evt_name, func(raw[shifted.rawIdx]), num_leptons, nom_var, f"_{shift}"))
         boostedtaus = objects.good_boostedtaus(events, events.boostedTau)
         
         # SubJets
@@ -574,8 +712,6 @@ class tautauSkimmer(SkimmerABC):
 
         print("Leptons", f"{time.time() - start:.2f}")
 
-        # TODO: lepton systematics
-
         # AK4 Jets
         num_ak4_jets = 4
         jets, jec_shifted_jetvars = JEC_loader.get_jec_jets(
@@ -583,7 +719,7 @@ class tautauSkimmer(SkimmerABC):
             events.Jet,
             year,
             isData,
-            jecs=None,
+            jecs=utils.jecs if kin_syst else None,
             fatjets=False,
             applyData=True,
             dataset=dataset,
@@ -598,9 +734,30 @@ class tautauSkimmer(SkimmerABC):
         else:
             met = events.MET
 
+        # MET shifts: object recoil, plus the native PuppiMET unclustered energy (v15)
+        met_syst = {"": met}
+        if kin_syst:
+            for objs, shifted_vars in (
+                (electrons_corr, electron_shifted_vars),
+                (muons_corr, muon_shifted_vars),
+                (taus_corr, tes_shifted_vars),
+                (jets, jec_shifted_jetvars),
+            ):
+                met_syst.update(build_met_recoil_variations(met, objs, shifted_vars))
+            if self._nano_version == "v15" and "ptUnclusteredUp" in met.fields:
+                met_syst["UnclusteredEnergy_up"] = _met_from_pt_phi(met, met.ptUnclusteredUp, met.phiUnclusteredUp)
+                met_syst["UnclusteredEnergy_down"] = _met_from_pt_phi(met, met.ptUnclusteredDown, met.phiUnclusteredDown)
+
         print("ak4 JECs", f"{time.time() - start:.2f}")
 
-        jets = objects.good_ak4jets(jets, nano_version=self._nano_version)
+        jets_corr = jets
+        jets = objects.good_ak4jets(jets_corr, nano_version=self._nano_version)
+        jets_syst = {"": jets}
+        if kin_syst:
+            jets_syst = build_object_variations(
+                jets_corr, jec_shifted_jetvars,
+                lambda x: objects.good_ak4jets(x, nano_version=self._nano_version), jets,
+            )
         ht = ak.sum(jets.pt, axis=1)
         print("ak4", f"{time.time() - start:.2f}")
 
@@ -612,7 +769,7 @@ class tautauSkimmer(SkimmerABC):
             fatjets,
             year,
             isData,
-            jecs=None,
+            jecs=utils.jecs if kin_syst else None,
             fatjets=True,
             applyData=True,
             dataset=dataset,
@@ -620,9 +777,17 @@ class tautauSkimmer(SkimmerABC):
         )
         print("ak8 JECs", f"{time.time() - start:.2f}")
 
+        fatjets_corr = fatjets
         fatjets = objects.good_ak8jets(
-            fatjets, **self.fatjet_selection, nano_version=self._nano_version
+            fatjets_corr, **self.fatjet_selection, nano_version=self._nano_version
         )
+        fatjets_syst = {"": fatjets}
+        if kin_syst:
+            fatjets_syst = build_object_variations(
+                fatjets_corr, jec_shifted_fatjetvars,
+                lambda x: objects.good_ak8jets(x, **self.fatjet_selection, nano_version=self._nano_version),
+                fatjets,
+            )
 
         # # TODO: VBF objects
         # vbf_jets = objects.vbf_jets(
@@ -653,7 +818,15 @@ class tautauSkimmer(SkimmerABC):
         #     isData=isData,
         # )
 
-        fatjets = objects.get_CA_MASS(fatjets, taus, met, subjets, muons, electrons)
+        # CA masses for every shift (others at nominal), see objects.propagate_systematics
+        if kin_syst:
+            fatjets_all = objects.get_CA_MASS(
+                fatjets_syst, taus_syst, met_syst, subjets, muons_syst, electrons_syst
+            )
+            fatjets = fatjets_all[""]
+        else:
+            fatjets = objects.get_CA_MASS(fatjets, taus, met, subjets, muons, electrons)
+            fatjets_all = {"": fatjets}
         print("CA mass", f"{time.time() - start:.2f}")
 
         #########################
@@ -693,7 +866,16 @@ class tautauSkimmer(SkimmerABC):
             f"BoostedTau{key}": pad_val(boostedtaus[var], num_leptons, axis=1)
             for (var, key) in self.skim_vars["BoostedTau"].items()
         }
-        leptonVars = {**electronVars, **muonVars, **tauVars, **boostedtauVars}
+        # shifted lepton / tau four-vectors after re-running the selection
+        if kin_syst:
+            for name, coll_syst in (("Electron", electrons_syst), ("Muon", muons_syst), ("Tau", taus_syst)):
+                target = {"Electron": electronVars, "Muon": muonVars, "Tau": tauVars}[name]
+                for shift, shifted in coll_syst.items():
+                    if shift == "":
+                        continue
+                    for var, key in P4.items():
+                        target[f"{name}{key}_{shift}"] = pad_val(shifted[var], num_leptons, axis=1)
+        leptonVars = {**electronVars, **muonVars, **tauVars, **boostedtauVars, **sfVars}
 
         # lepton-channel collections: the selected flavour and the other one
         if self._channel == "ehad":
@@ -759,6 +941,19 @@ class tautauSkimmer(SkimmerABC):
             f"ak8FatJet{key}": pad_val(fatjets[var], num_ak8_jets, axis=1)
             for (var, key) in fatjet_skimvars.items()
         }
+        if kin_syst:
+            # shifted AK8 four-vectors (JES/JER) and CA variables (all shifts)
+            for shift, shifted in fatjets_syst.items():
+                if shift == "":
+                    continue
+                for var, key in P4.items():
+                    ak8FatJetVars[f"ak8FatJet{key}_{shift}"] = pad_val(shifted[var], num_ak8_jets, axis=1)
+            ca_skimvars = {var: key for var, key in fatjet_skimvars.items() if var.startswith("CA_")}
+            for shift, shifted in fatjets_all.items():
+                if shift == "":
+                    continue
+                for var, key in ca_skimvars.items():
+                    ak8FatJetVars[f"ak8FatJet{key}_{shift}"] = pad_val(shifted[var], num_ak8_jets, axis=1)
         if self._channel in ("ehad", "mhad"):
             # dR from each AK8 jet to the closest selected-flavour lepton (PAD_VAL if none)
             ak8FatJetVars["ak8FatJetLepdR"] = pad_val(
@@ -793,6 +988,11 @@ class tautauSkimmer(SkimmerABC):
 
         # MET
         metVars = {f"MET{key}": met[var].to_numpy() for (var, key) in self.skim_vars["MET"].items()}
+        if kin_syst:
+            for shift, shifted_met in met_syst.items():
+                if shift != "":
+                    metVars[f"METPt_{shift}"] = shifted_met.pt.to_numpy()
+                    metVars[f"METPhi_{shift}"] = shifted_met.phi.to_numpy()
 
         # Event variables
         eventVars = {
@@ -808,6 +1008,18 @@ class tautauSkimmer(SkimmerABC):
         eventVars["nJets"] = ak.num(jets).to_numpy()
         eventVars["nFatJets"] = ak.num(fatjets).to_numpy()
         eventVars["nSubJets"] = ak.num(subjets).to_numpy()
+        # shifted multiplicities (selection migration) and HT
+        if kin_syst:
+            for name, coll_syst in (
+                ("nElectrons", electrons_syst), ("nMuons", muons_syst), ("nTaus", taus_syst),
+                ("nJets", jets_syst), ("nFatJets", fatjets_syst),
+            ):
+                for shift, shifted in coll_syst.items():
+                    if shift != "":
+                        eventVars[f"{name}_{shift}"] = ak.num(shifted).to_numpy()
+            for shift, shifted in jets_syst.items():
+                if shift != "":
+                    eventVars[f"ht_{shift}"] = ak.sum(shifted.pt, axis=1).to_numpy()
         if isData:
             pileupVars = {key: np.ones(len(events)) * PAD_VAL for key in self.skim_vars["Pileup"]}
         else:
@@ -950,6 +1162,14 @@ class tautauSkimmer(SkimmerABC):
             fatjets_padded[:, 1].delta_phi(met), PAD_VAL
         ).to_numpy()
         skimmed_events["ak8FatJetSubleadingMETdPhi"] = subleading_fatjet_dphi_met
+        if kin_syst:
+            for shift in set(fatjets_syst) | set(met_syst):
+                if shift == "":
+                    continue
+                fj = ak.pad_none(fatjets_syst.get(shift, fatjets), 2, axis=1)
+                skimmed_events[f"ak8FatJetSubleadingMETdPhi_{shift}"] = ak.fill_none(
+                    fj[:, 1].delta_phi(met_syst.get(shift, met)), PAD_VAL
+                ).to_numpy()
         cut_subleading_dphi_met = (subleading_fatjet_dphi_met != PAD_VAL) & (
             np.abs(subleading_fatjet_dphi_met) < 0.5
         )
@@ -1036,10 +1256,17 @@ class tautauSkimmer(SkimmerABC):
         ##############################
 
         sel_all = selection.all(*selection.names)
+        save_set = set(self.save_vars)
+        shifts = (
+            set(electrons_syst) | set(muons_syst) | set(taus_syst) | set(jets_syst)
+            | set(fatjets_syst) | set(met_syst)
+        ) - {""}
         skimmed_events = {
             key: value.reshape(len(skimmed_events["weight"]), -1)[sel_all]
             for (key, value) in skimmed_events.items()
-            if key in self.save_vars or key.startswith(self.save_prefixes)
+            if key in save_set
+            or key.startswith(self.save_prefixes)
+            or any(key.endswith(f"_{s}") and key[: -len(s) - 1] in save_set for s in shifts)
         }
 
         dataframe = self.to_pandas(skimmed_events)

@@ -47,6 +47,12 @@ def parse_common_run_args(parser):
         default=None,
         help="prescale factor for skimmer",
     )
+    add_bool_arg(
+        parser,
+        "save-kinematic-systematics",
+        default=False,
+        help="save e/mu/tau scale and resolution, JES/JER and MET shifts, re-running object selections",
+    )
     parser.add_argument(
        "--channel",
         help="tautau channel: hadhad (0 leptons), ehad / mhad (1 electron / muon in an AK8 jet)",
